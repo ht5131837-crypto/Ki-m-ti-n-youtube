@@ -264,6 +264,29 @@ def make_metadata(caption):
     return title, "\n\n".join(parts), tags
 
 
+def yt_credentials():
+    """Đọc 3 secret YouTube. Tự bỏ khoảng trắng, xuống dòng và dấu nháy thừa khi dán.
+    Chỉ ghi log độ dài và định dạng, không ghi giá trị secret."""
+    client_id = os.environ.get("YT_CLIENT_ID", "").strip().strip("\"'")
+    client_secret = os.environ.get("YT_CLIENT_SECRET", "").strip().strip("\"'")
+    raw_token = os.environ.get("YT_REFRESH_TOKEN", "")
+    found = re.search(r'1//[^\s"\'},]+', raw_token)
+    refresh_token = found.group(0) if found else ""
+
+    log("Kiểm tra secret YouTube (chỉ hiện độ dài và định dạng):")
+    log(f"  YT_CLIENT_ID: {len(client_id)} ký tự, "
+        f"đúng đuôi .apps.googleusercontent.com: {client_id.endswith('.apps.googleusercontent.com')}")
+    log(f"  YT_CLIENT_SECRET: {len(client_secret)} ký tự, "
+        f"bắt đầu bằng GOCSPX-: {client_secret.startswith('GOCSPX-')}")
+    log(f"  YT_REFRESH_TOKEN: {len(raw_token.strip())} ký tự, "
+        f"tìm thấy dạng 1//...: {bool(refresh_token)}")
+    if not refresh_token:
+        raise RuntimeError(
+            "YT_REFRESH_TOKEN không chứa token dạng 1//... "
+            "Hãy cập nhật lại secret chỉ với phần token, không kèm dấu nháy hay chữ khác.")
+    return client_id, client_secret, refresh_token
+
+
 def upload(video_path, title, description, tags):
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
@@ -271,12 +294,13 @@ def upload(video_path, title, description, tags):
     from googleapiclient.errors import HttpError
     from googleapiclient.http import MediaFileUpload
 
+    client_id, client_secret, refresh_token = yt_credentials()
     creds = Credentials(
         None,
-        refresh_token=os.environ["YT_REFRESH_TOKEN"],
+        refresh_token=refresh_token,
         token_uri="https://oauth2.googleapis.com/token",
-        client_id=os.environ["YT_CLIENT_ID"],
-        client_secret=os.environ["YT_CLIENT_SECRET"],
+        client_id=client_id,
+        client_secret=client_secret,
         scopes=["https://www.googleapis.com/auth/youtube.upload"],
     )
     try:
