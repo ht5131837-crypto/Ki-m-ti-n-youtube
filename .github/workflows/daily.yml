@@ -1,4 +1,92 @@
+name: Dang video hang ngay
+
 on:
   schedule:
-    - cron: "0 13 * * *"
-  workflow_dispatch:
+    - cron: "0 13 * * *"   # 13:00 UTC = 20:00 giờ Việt Nam. Muốn đổi giờ thì sửa số 13
+  workflow_dispatch:        # nút "Run workflow", hoặc bot Telegram cũng gọi workflow này
+    inputs:
+      privacy:
+        description: "Chạy tay: private = chỉ mình bạn thấy (nên thử cách này trước)"
+        type: choice
+        default: private
+        options:
+          - private
+          - unlisted
+          - public
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dang-video
+  cancel-in-progress: false
+
+jobs:
+  dang:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cài ffmpeg
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y ffmpeg
+
+      - name: Cài thư viện Python
+        run: |
+          python -m pip install --upgrade pip
+          pip install "numpy<2" soundfile requests
+          pip install torch==2.0.1 torchaudio==2.0.2 --index-url https://download.pytorch.org/whl/cpu
+          pip install demucs==4.0.1 "yt-dlp[default,curl-cffi]" google-api-python-client google-auth
+
+      - name: Chạy
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          PRIVACY: ${{ github.event.inputs.privacy || 'private' }}
+          AUDIO_MODE: auto              # auto = tách lời + thêm nhạc trong music/ | speech_only = chỉ giữ lời | keep = giữ nguyên âm thanh
+          MUSIC_VOLUME: "0.12"          # độ to nhạc nền (0.05 nhỏ ... 0.3 to)
+          SYNTHETIC_MEDIA: "true"       # khai báo nội dung AI/giả lập. Đổi thành false nếu video không có cảnh AI trông như thật
+          CATEGORY_ID: "27"             # 27 = Giáo dục
+          EXTRA_TAGS: "giải mã hiện tượng,hiện tượng x,bí ẩn"
+          DESCRIPTION_FOOTER: "Giải Mã Hiện Tượng X - đăng ký kênh để xem thêm mỗi ngày!"
+        run: |
+          set -o pipefail
+          python pipeline.py 2>&1 | tee "$RUNNER_TEMP/run.log"
+
+      - name: Lưu danh sách đã đăng
+        run: |
+          git config user.name "auto-bot"
+          git config user.email "auto-bot@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || (git commit -m "cập nhật danh sách video" && git push)
+
+      - name: Báo kết quả qua Telegram
+        if: always()
+        continue-on-error: true
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          LOG="$RUNNER_TEMP/run.log"
+          if [ "$JOB_STATUS" = "success" ] && grep -q "XONG:" "$LOG"; then
+            LINK=$(grep "XONG:" "$LOG" | tail -n 1 | sed 's/.*XONG: //')
+            MSG="✅ Đã đăng: $LINK"
+          elif [ "$JOB_STATUS" = "success" ]; then
+            MSG="ℹ️ Hôm nay không có video nào để đăng."
+          else
+            ERR=$(grep "LỖI:" "$LOG" 2>/dev/null | tail -n 1 | sed 's/.*LỖI: //' || true)
+            MSG="❌ Đăng video thất bại. ${ERR} Xem log: $RUN_URL"
+          fi
+          curl -s -X POST "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TG_CHAT_ID}" \
+            --data-urlencode "text=${MSG}" \
+            --data-urlencode "disable_web_page_preview=true" > /dev/null
