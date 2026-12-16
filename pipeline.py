@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent
 WORK = Path(tempfile.gettempdir()) / "yt_work"  # thư mục tạm, nằm ngoài repo
 QUEUE = ROOT / "queue.txt"
 DONE = ROOT / "done.txt"
+FAILED = ROOT / "failed.txt"   # link lỗi: gỡ khỏi hàng đợi để không chặn các link sau
 INBOX = ROOT / "inbox"
 MUSIC = ROOT / "music"
 
@@ -108,6 +109,17 @@ def mark_done(job, video_id=None, note=None):
         QUEUE.write_text("\n".join(kept) + "\n", encoding="utf-8")
     else:
         job["path"].unlink()
+
+
+def move_to_failed(job, exc):
+    """Gỡ link lỗi khỏi queue.txt và ghi lý do vào failed.txt, để link sau không bị kẹt."""
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    reason = " ".join(str(exc).split())[:300]
+    with FAILED.open("a", encoding="utf-8") as f:
+        f.write(f"{stamp} | {job['url']} | {reason}\n")
+    lines = QUEUE.read_text(encoding="utf-8").splitlines()
+    kept = [ln for ln in lines if ln.strip() != job["url"]]
+    QUEUE.write_text("\n".join(kept) + "\n", encoding="utf-8")
 
 
 # ------------------------------------------------------------------ lấy video
@@ -372,6 +384,12 @@ def main():
                 log("Bỏ qua quá nhiều video liên tiếp, dừng lại.")
                 return 1
             continue
+        except Exception as exc:
+            if job["kind"] == "url":
+                move_to_failed(job, exc)
+                log("Link này lỗi, đã chuyển sang failed.txt để không chặn hàng đợi. "
+                    "Muốn thử lại thì gửi lại link cho bot.")
+            raise
         mark_done(job, video_id)
         log(f"XONG: https://youtube.com/shorts/{video_id}")
         return 0
